@@ -1,0 +1,103 @@
+services:
+  # ---------------------------------------------------------------------------
+  # SimpleX Chat CLI — WebSocket server mode
+  # ---------------------------------------------------------------------------
+  simplex:
+    build:
+      context: ./simplex-cli
+      dockerfile: Dockerfile
+    container_name: simplex-cli
+    restart: unless-stopped
+    volumes:
+      - simplex-data:/home/simplex/.simplex
+      - simplex-files:/home/simplex/files
+    environment:
+      - SIMPLEX_WS_PORT=${SIMPLEX_WS_PORT:-5225}
+      - SIMPLEX_DISPLAY_NAME=${SIMPLEX_DISPLAY_NAME:-bridge-bot}
+    ports: []  # Not exposed — bridge connects via Docker network
+    networks:
+      - bridge-net
+    healthcheck:
+      test: ["CMD", "sh", "-c", "ss -tlnp | grep -q ${SIMPLEX_WS_PORT:-5225}"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # Bridge — Routes messages between SimpleX and backends
+  # ---------------------------------------------------------------------------
+  bridge:
+    build:
+      context: ./bridge
+      dockerfile: Dockerfile
+    container_name: simplex-bridge
+    restart: unless-stopped
+    depends_on:
+      simplex:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      - SIMPLEX_WS_URL=ws://simplex:${SIMPLEX_WS_PORT:-5225}
+      - WHISPER_API_URL=http://whisper:9000/transcribe
+    volumes:
+      - bridge-data:/app/data
+      - simplex-files:/simplex-files:ro
+    ports:
+      - "${HEALTH_PORT:-8080}:8080"
+    networks:
+      - bridge-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ---------------------------------------------------------------------------
+  # Whisper — Local speech-to-text (optional)
+  # ---------------------------------------------------------------------------
+  whisper:
+    build:
+      context: ./whisper
+      dockerfile: Dockerfile
+    container_name: simplex-whisper
+    restart: unless-stopped
+    profiles:
+      - whisper
+    environment:
+      - WHISPER_MODEL=${WHISPER_MODEL:-base}
+      - WHISPER_LANGUAGE=${WHISPER_LANGUAGE:-en}
+      - WHISPER_DEVICE=${WHISPER_DEVICE:-cpu}
+    volumes:
+      - whisper-models:/root/.cache/whisper
+      - simplex-files:/simplex-files:ro
+    networks:
+      - bridge-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    # Uncomment for GPU acceleration:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+
+volumes:
+  simplex-data:
+    name: simplex-bridge-simplex-data
+  simplex-files:
+    name: simplex-bridge-files
+  bridge-data:
+    name: simplex-bridge-data
+  whisper-models:
+    name: simplex-bridge-whisper-models
+
+networks:
+  bridge-net:
+    name: simplex-bridge-net
